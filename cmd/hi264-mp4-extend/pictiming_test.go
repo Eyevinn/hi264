@@ -76,9 +76,20 @@ func writeBox(t *testing.T, path string, encode func(*os.File) error) {
 	}
 }
 
+// initSPS returns the SPS that the first PPS of an init segment refers to.
+func initSPS(t *testing.T, initPath string) *avc.SPS {
+	t.Helper()
+	sps, _, err := extractSPSPPS(decodeForTest(t, initPath).Init.Moov.Trak)
+	if err != nil {
+		t.Fatalf("extractSPSPPS: %v", err)
+	}
+	return sps
+}
+
 // samplePicTimingTimecode returns the HH:MM:SS:FF timecode from a sample's
-// pic_timing SEI, or "" if the sample carries no pic_timing SEI.
-func samplePicTimingTimecode(t *testing.T, fs mp4.FullSample) string {
+// pic_timing SEI, decoded with the syntax context of sps, or "" if the sample
+// carries no pic_timing SEI.
+func samplePicTimingTimecode(t *testing.T, sps *avc.SPS, fs mp4.FullSample) string {
 	t.Helper()
 	annexB := avc.ConvertSampleToByteStream(append([]byte(nil), fs.Data...))
 	for _, nalu := range avc.ExtractNalusFromByteStream(annexB) {
@@ -93,9 +104,9 @@ func samplePicTimingTimecode(t *testing.T, fs mp4.FullSample) string {
 			if sd[i].Type() != sei.SEIPicTimingType {
 				continue
 			}
-			msg, err := sei.DecodePicTimingAvcSEI(&sd[i])
+			msg, err := avc.DecodeSEIMessage(&sd[i], sps)
 			if err != nil {
-				t.Fatalf("DecodePicTimingAvcSEI: %v", err)
+				t.Fatalf("DecodeSEIMessage: %v", err)
 			}
 			c := msg.(*sei.PicTimingAvcSEI).Clocks[0]
 			return fmt.Sprintf("%02d:%02d:%02d:%02d", c.Hours, c.Minutes, c.Seconds, c.NFrames)
@@ -118,13 +129,14 @@ func TestExtendContinuesPicTiming(t *testing.T) {
 		t.Fatalf("extendSegment: %v", err)
 	}
 	full := readFullSamples(t, out)
+	sps := initSPS(t, initPath)
 	if len(full) != 28 {
 		t.Fatalf("got %d samples, want 28 (1 original + 27 appended)", len(full))
 	}
 
 	// The original sample was encoded without a pic_timing SEI and must remain
 	// untouched.
-	if tc := samplePicTimingTimecode(t, full[0]); tc != "" {
+	if tc := samplePicTimingTimecode(t, sps, full[0]); tc != "" {
 		t.Errorf("original sample gained a pic_timing SEI %q, want none", tc)
 	}
 
@@ -137,7 +149,7 @@ func TestExtendContinuesPicTiming(t *testing.T) {
 		27: "00:00:01:02",
 	}
 	for idx, wantTC := range want {
-		if tc := samplePicTimingTimecode(t, full[idx]); tc != wantTC {
+		if tc := samplePicTimingTimecode(t, sps, full[idx]); tc != wantTC {
 			t.Errorf("appended sample %d timecode = %q, want %q", idx, tc, wantTC)
 		}
 	}
@@ -151,8 +163,9 @@ func TestExtendNoPicTimingWhenSPSLacksFlag(t *testing.T) {
 	if err := extendSegment(testInit, testSeg, out, 3, false); err != nil {
 		t.Fatalf("extendSegment: %v", err)
 	}
+	sps := initSPS(t, testInit)
 	for i, fs := range readFullSamples(t, out) {
-		if tc := samplePicTimingTimecode(t, fs); tc != "" {
+		if tc := samplePicTimingTimecode(t, sps, fs); tc != "" {
 			t.Errorf("sample %d unexpectedly has pic_timing SEI %q", i, tc)
 		}
 	}

@@ -113,9 +113,15 @@ func BuildPicTimingSEINALU(cfg PicTimingConfig, pt PicTiming) ([]byte, error) {
 	return BuildNALU(6, 0, picTimingRBSP(cfg, pt)), nil
 }
 
+// timeOffsetLengthNoHRD is the time_offset_length inferred when the SPS carries
+// neither NAL nor VCL HRD parameters (ISO/IEC 14496-10 E.2.2).
+const timeOffsetLengthNoHRD = 24
+
 // picTimingMessage builds the mp4ff pic_timing SEI message for the given config
 // and per-picture data. pict_struct is 0 (progressive frame), which means
-// exactly one clock timestamp.
+// exactly one clock timestamp. Its time_offset is 0, written with the
+// time_offset_length of the HRD parameters, or timeOffsetLengthNoHRD bits
+// without them.
 func picTimingMessage(cfg PicTimingConfig, pt PicTiming) *sei.PicTimingAvcSEI {
 	// counting_type: 1 = no dropping; 4 = NTSC drop-frame (drop the two lowest
 	// n_frames values each minute except every tenth). See ISO/IEC 14496-10
@@ -136,8 +142,9 @@ func picTimingMessage(cfg PicTimingConfig, pt PicTiming) *sei.PicTimingAvcSEI {
 		NFrames:            pt.Frames,
 	}
 	msg := &sei.PicTimingAvcSEI{
-		PictStruct: 0, // 0 = progressive frame -> one clock timestamp
-		Clocks:     []sei.ClockTSAvc{clock},
+		PictStruct:       0, // 0 = progressive frame -> one clock timestamp
+		Clocks:           []sei.ClockTSAvc{clock},
+		TimeOffsetLength: timeOffsetLengthNoHRD,
 	}
 	if cfg.HRD != nil {
 		msg.CbpDbpDelay = &sei.CbpDbpDelay{
@@ -147,8 +154,8 @@ func picTimingMessage(cfg PicTimingConfig, pt PicTiming) *sei.PicTimingAvcSEI {
 			DpbOutputDelayLengthMinus1:  cfg.HRD.DpbOutputDelayLenMinus1,
 		}
 		msg.TimeOffsetLength = cfg.HRD.TimeOffsetLength
-		msg.Clocks[0].TimeOffsetLength = cfg.HRD.TimeOffsetLength
 	}
+	msg.Clocks[0].TimeOffsetLength = msg.TimeOffsetLength
 	return msg
 }
 

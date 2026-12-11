@@ -28,6 +28,33 @@ func seiPayloadFromNALU(t *testing.T, annexB []byte) []sei.SEIData {
 	return sd
 }
 
+// picStructSPS returns a parsed SPS that sets pic_struct_present_flag and has
+// no HRD parameters, as hi264gen writes for -pic-timing.
+func picStructSPS(t *testing.T) *avc.SPS {
+	t.Helper()
+	nalu := append([]byte{0x67}, EncodeSPS(320, 240, 0, 30, 0, 0, true)...)
+	sps, err := avc.ParseSPSNALUnit(nalu, true)
+	if err != nil {
+		t.Fatalf("ParseSPSNALUnit: %v", err)
+	}
+	return sps
+}
+
+// decodePicTiming decodes a pic_timing message with the syntax context of sps,
+// which without HRD parameters includes a 24-bit time_offset per clock.
+func decodePicTiming(t *testing.T, sd *sei.SEIData, sps *avc.SPS) *sei.PicTimingAvcSEI {
+	t.Helper()
+	msg, err := avc.DecodeSEIMessage(sd, sps)
+	if err != nil {
+		t.Fatalf("DecodeSEIMessage: %v", err)
+	}
+	pic, ok := msg.(*sei.PicTimingAvcSEI)
+	if !ok {
+		t.Fatalf("decoded %T, want *sei.PicTimingAvcSEI", msg)
+	}
+	return pic
+}
+
 func TestGeneratePicTimingSEI_Timecode(t *testing.T) {
 	cfg := PicTimingConfig{PicStructPresent: true}
 	pt := PicTiming{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4}
@@ -45,11 +72,17 @@ func TestGeneratePicTimingSEI_Timecode(t *testing.T) {
 		t.Fatalf("payloadType = %d, want %d", sd[0].Type(), sei.SEIPicTimingType)
 	}
 
-	msg, err := sei.DecodePicTimingAvcSEI(&sd[0])
-	if err != nil {
-		t.Fatalf("DecodePicTimingAvcSEI: %v", err)
+	// Without HRD: pic_struct (4) + clock timestamp (37) + time_offset (24) =
+	// 65 bits, then bit_equal_to_one and zero bits to the byte boundary.
+	payload := sd[0].Payload()
+	if len(payload) != 9 {
+		t.Fatalf("payload size = %d bytes, want 9", len(payload))
 	}
-	pic := msg.(*sei.PicTimingAvcSEI)
+	if payload[8] != 0x40 {
+		t.Errorf("last payload byte = 0x%02x, want 0x40 (time_offset LSB, bit_equal_to_one)", payload[8])
+	}
+
+	pic := decodePicTiming(t, &sd[0], picStructSPS(t))
 	if pic.PictStruct != 0 {
 		t.Errorf("PictStruct = %d, want 0", pic.PictStruct)
 	}
@@ -64,6 +97,9 @@ func TestGeneratePicTimingSEI_Timecode(t *testing.T) {
 	if !c.ClockTimeStampFlag || !c.FullTimeStampFlag {
 		t.Errorf("ClockTimeStampFlag=%v FullTimeStampFlag=%v, want both true",
 			c.ClockTimeStampFlag, c.FullTimeStampFlag)
+	}
+	if c.TimeOffsetLength != 24 || c.TimeOffsetValue != 0 {
+		t.Errorf("time_offset = %d (%d bits), want 0 (24 bits)", c.TimeOffsetValue, c.TimeOffsetLength)
 	}
 }
 
@@ -85,6 +121,12 @@ func TestGeneratePicTimingSEI_HRD(t *testing.T) {
 		t.Fatalf("GeneratePicTimingSEI: %v", err)
 	}
 	sd := seiPayloadFromNALU(t, annexB)
+
+	// The HRD's time_offset_length (0) applies, not the 24 inferred without
+	// HRD: 24 + 24 + 4 + 37 = 89 bits, plus bit_equal_to_one, is 12 bytes.
+	if n := len(sd[0].Payload()); n != 12 {
+		t.Errorf("payload size = %d bytes, want 12", n)
+	}
 
 	// Decoding the HRD variant requires telling the decoder the field lengths.
 	cbp := &sei.CbpDbpDelay{
@@ -126,11 +168,7 @@ func TestBuildPicTimingSEINALU_RawForm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractSEIData: %v", err)
 	}
-	msg, err := sei.DecodePicTimingAvcSEI(&sd[0])
-	if err != nil {
-		t.Fatalf("DecodePicTimingAvcSEI: %v", err)
-	}
-	c := msg.(*sei.PicTimingAvcSEI).Clocks[0]
+	c := decodePicTiming(t, &sd[0], picStructSPS(t)).Clocks[0]
 	if c.Hours != 10 || c.Minutes != 20 || c.Seconds != 30 || c.NFrames != 5 {
 		t.Errorf("timecode = %02d:%02d:%02d:%02d, want 10:20:30:05",
 			c.Hours, c.Minutes, c.Seconds, c.NFrames)

@@ -13,30 +13,53 @@ import (
 	"github.com/Eyevinn/mp4ff/sei"
 )
 
+// picTimingMessages decodes the pic_timing SEI messages of an Annex-B stream,
+// in order, each with the syntax context of the SPS that precedes it.
+func picTimingMessages(t *testing.T, annexB []byte) []*sei.PicTimingAvcSEI {
+	t.Helper()
+	var out []*sei.PicTimingAvcSEI
+	var sps *avc.SPS
+	for _, nalu := range avc.ExtractNalusFromByteStream(annexB) {
+		if len(nalu) == 0 {
+			continue
+		}
+		switch nalu[0] & 0x1f {
+		case 7:
+			var err error
+			if sps, err = avc.ParseSPSNALUnit(nalu, true); err != nil {
+				t.Fatalf("ParseSPSNALUnit: %v", err)
+			}
+		case 6:
+			sd, err := sei.ExtractSEIData(bytes.NewReader(nalu[1:]))
+			if err != nil {
+				t.Fatalf("ExtractSEIData: %v", err)
+			}
+			for i := range sd {
+				if sd[i].Type() != sei.SEIPicTimingType {
+					continue
+				}
+				if sps == nil {
+					t.Fatal("pic_timing SEI before any SPS")
+				}
+				msg, err := avc.DecodeSEIMessage(&sd[i], sps)
+				if err != nil {
+					t.Fatalf("DecodeSEIMessage: %v", err)
+				}
+				out = append(out, msg.(*sei.PicTimingAvcSEI))
+			}
+		}
+	}
+	return out
+}
+
 // seiTimecodes returns the pic_timing timecode (HH:MM:SS:FF) for each access
 // unit in an Annex-B stream that carries a pic_timing SEI, in order.
 func seiTimecodes(t *testing.T, annexB []byte) []string {
 	t.Helper()
 	var out []string
-	for _, nalu := range avc.ExtractNalusFromByteStream(annexB) {
-		if len(nalu) == 0 || nalu[0]&0x1f != 6 {
-			continue
-		}
-		sd, err := sei.ExtractSEIData(bytes.NewReader(nalu[1:]))
-		if err != nil {
-			t.Fatalf("ExtractSEIData: %v", err)
-		}
-		for i := range sd {
-			if sd[i].Type() != sei.SEIPicTimingType {
-				continue
-			}
-			msg, err := sei.DecodePicTimingAvcSEI(&sd[i])
-			if err != nil {
-				t.Fatalf("DecodePicTimingAvcSEI: %v", err)
-			}
-			c := msg.(*sei.PicTimingAvcSEI).Clocks[0]
-			out = append(out, fmt.Sprintf("%02d:%02d:%02d:%02d", c.Hours, c.Minutes, c.Seconds, c.NFrames))
-		}
+	for _, msg := range picTimingMessages(t, annexB) {
+		c := msg.Clocks[0]
+		out = append(out, fmt.Sprintf("%02d:%02d:%02d:%02d", c.Hours, c.Minutes, c.Seconds, c.NFrames))
 	}
 	return out
 }
@@ -45,27 +68,11 @@ func seiTimecodes(t *testing.T, annexB []byte) []string {
 // clock timestamp in an Annex-B stream.
 func firstSEICountingType(t *testing.T, annexB []byte) byte {
 	t.Helper()
-	for _, nalu := range avc.ExtractNalusFromByteStream(annexB) {
-		if len(nalu) == 0 || nalu[0]&0x1f != 6 {
-			continue
-		}
-		sd, err := sei.ExtractSEIData(bytes.NewReader(nalu[1:]))
-		if err != nil {
-			t.Fatalf("ExtractSEIData: %v", err)
-		}
-		for i := range sd {
-			if sd[i].Type() != sei.SEIPicTimingType {
-				continue
-			}
-			msg, err := sei.DecodePicTimingAvcSEI(&sd[i])
-			if err != nil {
-				t.Fatalf("DecodePicTimingAvcSEI: %v", err)
-			}
-			return msg.(*sei.PicTimingAvcSEI).Clocks[0].CountingType
-		}
+	msgs := picTimingMessages(t, annexB)
+	if len(msgs) == 0 {
+		t.Fatal("no pic_timing SEI found")
 	}
-	t.Fatal("no pic_timing SEI found")
-	return 0
+	return msgs[0].Clocks[0].CountingType
 }
 
 // TestPicTimingStartFrame verifies the -pic-timing + -start-frame timecodes:

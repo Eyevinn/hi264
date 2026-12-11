@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Requires mp4ff v0.65.0.
+
+### Fixed
+- `GeneratePicTimingSEI`, `BuildPicTimingSEINALU`, `hi264gen -pic-timing` and `hi264-mp4-extend`
+  write the 24-bit `time_offset` that a pic_timing SEI needs when the SPS has no HRD parameters.
+
 ## [0.12.3] - 2026-11-17
 
 ### Changed
